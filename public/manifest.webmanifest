@@ -1,0 +1,23 @@
+{
+  "name": "NOVA BILL MAKER",
+  "short_name": "NOVA Bill",
+  "description": "Commercial business invoicing, customer management, product catalog, reporting, and PDF billing workspace.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

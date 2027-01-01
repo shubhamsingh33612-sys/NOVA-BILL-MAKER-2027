@@ -1,0 +1,6 @@
+{
+  "name": "NOVA BILL MAKER",
+  "description": "Commercial business invoicing, customer management, product catalog, reporting, and PDF billing workspace with Firebase Auth and Cloud Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

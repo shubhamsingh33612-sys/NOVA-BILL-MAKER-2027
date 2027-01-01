@@ -1,0 +1,19 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+# Android & Firebase private config / signing credentials
+android/.gradle/
+android/app/build/
+android/local.properties
+android/app/google-services.json
+google-services.json
+*.jks
+*.keystore
+keystore.properties
+service-account*.json
+*-firebase-adminsdk-*.json

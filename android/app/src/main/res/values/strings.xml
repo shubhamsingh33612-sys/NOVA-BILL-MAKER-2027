@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NOVA BILL MAKER</string>
+    <!-- Public OAuth 2.0 Web Client ID from firebase-applet-config.json for Credential Manager -->
+    <string name="default_web_client_id" translatable="false">1035546649055-ca2vlrpiufj2ms1j24b07tii9c9021qt.apps.googleusercontent.com</string>
+    <!-- Replace with your deployed backend HTTPS origin for server-side entitlement verification -->
+    <string name="api_base_url" translatable="false">https://ais-pre-54uavj6dr5gbcgj3acgc7y-699462721769.asia-southeast1.run.app</string>
+</resources>
