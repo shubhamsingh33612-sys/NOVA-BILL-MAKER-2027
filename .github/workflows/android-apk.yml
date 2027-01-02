@@ -52,20 +52,50 @@ jobs:
           test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
 
-      - name: Materialize Firebase google-services.json from GitHub Secrets
+      - name: Check Firebase google-services.json configuration
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+          if git ls-files --error-unmatch android/app/google-services.json >/dev/null 2>&1 && [ -s android/app/google-services.json ]; then
+            echo "Using android/app/google-services.json tracked in the repository (no GitHub secret required)."
+            echo "CREATED_TEMP_GS=false" >> "$GITHUB_ENV"
+          elif [ -s android/app/google-services.json ]; then
+            echo "Using existing android/app/google-services.json present in the workspace."
+            echo "CREATED_TEMP_GS=false" >> "$GITHUB_ENV"
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+            echo "CREATED_TEMP_GS=true" >> "$GITHUB_ENV"
           elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "CREATED_TEMP_GS=true" >> "$GITHUB_ENV"
           else
-            echo "::error::Missing Firebase config secret. Add GOOGLE_SERVICES_JSON_BASE64 (base64-encoded google-services.json) or GOOGLE_SERVICES_JSON in GitHub Actions secrets before building."
+            echo "::error::Missing android/app/google-services.json. Provide a valid Firebase config matching project 'nomadic-caldron-6tpdm' and Android applicationId 'com.novabill.app' (either tracked at android/app/google-services.json or supplied via GOOGLE_SERVICES_JSON_BASE64 / GOOGLE_SERVICES_JSON in GitHub Actions secrets)."
             exit 1
           fi
-          test -s android/app/google-services.json
+
+          python3 - <<'PY'
+          import json, sys
+          path = "android/app/google-services.json"
+          try:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              print("::error::android/app/google-services.json is not valid JSON.")
+              sys.exit(1)
+
+          project_id = (data.get("project_info") or {}).get("project_id", "")
+          packages = [
+              ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              for c in (data.get("client") or [])
+          ]
+          if not packages or "com.novabill.app" not in packages:
+              print("::error::android/app/google-services.json does not contain a client matching applicationId 'com.novabill.app'.")
+              sys.exit(1)
+          if project_id and project_id != "nomadic-caldron-6tpdm":
+              print(f"::warning::Firebase project_id in google-services.json ('{project_id}') differs from expected 'nomadic-caldron-6tpdm'.")
+          print("Firebase configuration verified for package 'com.novabill.app'.")
+          PY
 
       - name: Run unit tests and assemble Debug APK
         working-directory: android
@@ -84,6 +114,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Remove temporary google-services.json
-        if: always()
+      - name: Remove temporary google-services.json if created from secrets
+        if: always() && env.CREATED_TEMP_GS == 'true'
         run: rm -f android/app/google-services.json
