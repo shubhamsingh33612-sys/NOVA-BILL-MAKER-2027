@@ -3,6 +3,7 @@ package com.novabill.app.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Log
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
@@ -18,6 +19,8 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
@@ -43,6 +46,8 @@ fun Context.findActivity(): Activity? {
  * the verified Google ID token for a Firebase Auth session.
  */
 object GoogleSignInHelper {
+    private const val TAG = "NovaGoogleSignIn"
+
     suspend fun signInWithGoogle(activity: Activity, auth: FirebaseAuth): Result<Unit> {
         if (activity.isFinishing || activity.isDestroyed) {
             return Result.failure(
@@ -51,15 +56,9 @@ object GoogleSignInHelper {
         }
 
         val webClientId = activity.getString(R.string.default_web_client_id).trim()
-        if (webClientId.isBlank() ||
-            webClientId.startsWith("YOUR_") ||
-            !webClientId.endsWith(".apps.googleusercontent.com")
-        ) {
-            return Result.failure(
-                IllegalStateException(
-                    "Invalid default_web_client_id. Configure the Web OAuth client ID from Firebase project nomadic-caldron-6tpdm.",
-                ),
-            )
+        GoogleSignInErrorMapper.validateWebClientId(webClientId)?.let { configError ->
+            Log.e(TAG, "Invalid default_web_client_id configuration.")
+            return Result.failure(IllegalStateException(configError))
         }
 
         return try {
@@ -70,75 +69,99 @@ object GoogleSignInHelper {
             if (credential !is CustomCredential ||
                 credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
             ) {
+                Log.w(TAG, "Unexpected credential type: ${credential.type}")
                 return Result.failure(
-                    IllegalStateException("Unexpected credential type returned by Google Sign-In."),
+                    IllegalStateException("Unexpected credential type returned by Google Sign-In (${credential.type})."),
                 )
             }
 
             val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
-            if (googleCredential.idToken.isBlank()) {
+            val idToken = googleCredential.idToken
+            GoogleSignInErrorMapper.validateGoogleIdToken(idToken)?.let { tokenError ->
+                Log.w(TAG, "Google ID token failed structural validation.")
+                return Result.failure(IllegalStateException(tokenError))
+            }
+
+            // Never log the ID token itself.
+            val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
+            val authResult = auth.signInWithCredential(firebaseCredential).await()
+            if (authResult.user == null && auth.currentUser == null) {
+                Log.w(TAG, "Firebase signInWithCredential completed without an active user.")
                 return Result.failure(
-                    IllegalStateException("Google Sign-In returned an empty ID token. Please try again."),
+                    IllegalStateException("Firebase sign-in did not establish a user session. Please try again."),
                 )
             }
 
-            val firebaseCredential = GoogleAuthProvider.getCredential(googleCredential.idToken, null)
-            auth.signInWithCredential(firebaseCredential).await()
             Result.success(Unit)
         } catch (err: CancellationException) {
             throw err
-        } catch (_: GetCredentialCancellationException) {
-            Result.failure(IllegalStateException("Sign-in cancelled."))
-        } catch (_: NoCredentialException) {
-            Result.failure(
-                IllegalStateException(
-                    "No Google account is available for sign-in on this device. " +
-                        "Add a Google account in Settings and update Google Play services. " +
-                        "If an account is already signed in, verify SHA-1/SHA-256 and Google Sign-In " +
-                        "are enabled for com.novabill.app in Firebase project nomadic-caldron-6tpdm.",
-                ),
+        } catch (err: GetCredentialCancellationException) {
+            val rawMessage = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message
+            Log.w(
+                TAG,
+                "GetCredentialCancellationException type=${err.type} message=${rawMessage ?: "<none>"}",
             )
-        } catch (_: GetCredentialUnsupportedException) {
+            Result.failure(IllegalStateException(GoogleSignInErrorMapper.mapCancellation(rawMessage)))
+        } catch (err: NoCredentialException) {
+            val rawMessage = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message
+            Log.w(TAG, "NoCredentialException type=${err.type} message=${rawMessage ?: "<none>"}")
+            Result.failure(IllegalStateException(GoogleSignInErrorMapper.mapNoCredential()))
+        } catch (err: GetCredentialUnsupportedException) {
+            Log.w(TAG, "GetCredentialUnsupportedException type=${err.type}")
             Result.failure(
                 IllegalStateException(
                     "Google Sign-In is not supported on this device. Update Google Play services and try again.",
                 ),
             )
-        } catch (_: GetCredentialProviderConfigurationException) {
+        } catch (err: GetCredentialProviderConfigurationException) {
+            Log.w(TAG, "GetCredentialProviderConfigurationException type=${err.type}")
             Result.failure(
                 IllegalStateException(
                     "Google Play services Credential Manager is unavailable. Update Google Play services and try again.",
                 ),
             )
-        } catch (_: GetCredentialInterruptedException) {
+        } catch (err: GetCredentialInterruptedException) {
+            Log.w(TAG, "GetCredentialInterruptedException type=${err.type}")
             Result.failure(IllegalStateException("Google Sign-In was interrupted. Please try again."))
         } catch (err: GetCredentialCustomException) {
-            val detail = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message ?: err.type
+            val rawMessage = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message
+            Log.w(TAG, "GetCredentialCustomException type=${err.type} message=${rawMessage ?: "<none>"}")
             Result.failure(
-                IllegalStateException(
-                    if (detail.contains("28444") || detail.contains("Developer console", ignoreCase = true)) {
-                        "Google Sign-In OAuth configuration mismatch ($detail). Verify the APK SHA-1/SHA-256 " +
-                            "fingerprint and Web client ID for com.novabill.app in Firebase."
-                    } else {
-                        "Google Sign-In failed: $detail"
-                    },
-                ),
+                IllegalStateException(GoogleSignInErrorMapper.mapCredentialException(err.type, rawMessage)),
             )
         } catch (err: GetCredentialException) {
-            val detail = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message ?: err.type
-            Result.failure(IllegalStateException("Google Sign-In failed: $detail"))
-        } catch (_: GoogleIdTokenParsingException) {
+            val rawMessage = err.errorMessage?.toString()?.takeIf { it.isNotBlank() } ?: err.message
+            Log.w(TAG, "GetCredentialException class=${err::class.java.simpleName} type=${err.type} message=${rawMessage ?: "<none>"}")
+            Result.failure(
+                IllegalStateException(GoogleSignInErrorMapper.mapCredentialException(err.type, rawMessage)),
+            )
+        } catch (err: GoogleIdTokenParsingException) {
+            Log.w(TAG, "GoogleIdTokenParsingException: ${err.message ?: "<none>"}")
             Result.failure(IllegalStateException("Received an invalid Google ID token. Please try again."))
-        } catch (err: FirebaseAuthException) {
+        } catch (err: FirebaseNetworkException) {
+            Log.w(TAG, "FirebaseNetworkException: ${err.message ?: "<none>"}")
             Result.failure(
                 IllegalStateException(
-                    "Firebase sign-in failed (${err.errorCode}): ${err.message ?: "Verify Google Sign-In is enabled in Firebase."}",
+                    "Network error while contacting Firebase Authentication. Check your connection and try again.",
+                ),
+            )
+        } catch (err: FirebaseAuthException) {
+            Log.w(TAG, "FirebaseAuthException code=${err.errorCode} message=${err.message ?: "<none>"}")
+            Result.failure(
+                IllegalStateException(GoogleSignInErrorMapper.mapFirebaseAuthError(err.errorCode, err.message)),
+            )
+        } catch (err: FirebaseException) {
+            Log.w(TAG, "FirebaseException: ${err.message ?: "<none>"}")
+            Result.failure(
+                IllegalStateException(
+                    "Firebase authentication failed: ${err.message ?: "Please try again."}",
                 ),
             )
         } catch (err: Exception) {
+            Log.w(TAG, "Unexpected sign-in exception=${err::class.java.simpleName} message=${err.message ?: "<none>"}")
             Result.failure(
                 IllegalStateException(
-                    err.message ?: "Google Sign-In failed. Please try again.",
+                    "Google Sign-In failed (${err::class.java.simpleName}): ${err.message ?: "Please try again."}",
                 ),
             )
         }
@@ -165,7 +188,8 @@ object GoogleSignInHelper {
                 context = activity,
                 request = explicitRequest,
             )
-        } catch (_: NoCredentialException) {
+        } catch (err: NoCredentialException) {
+            Log.w(TAG, "GetSignInWithGoogleOption returned NoCredentialException; retrying with GetGoogleIdOption.")
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
                 .setServerClientId(webClientId)
@@ -181,4 +205,5 @@ object GoogleSignInHelper {
         }
     }
 }
+
 

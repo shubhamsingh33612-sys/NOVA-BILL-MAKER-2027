@@ -75,8 +75,9 @@ jobs:
           fi
 
           python3 - <<'PY'
-          import json, sys
+          import json, re, sys
           path = "android/app/google-services.json"
+          strings_path = "android/app/src/main/res/values/strings.xml"
           try:
               with open(path, "r", encoding="utf-8") as f:
                   data = json.load(f)
@@ -85,16 +86,53 @@ jobs:
               sys.exit(1)
 
           project_id = (data.get("project_info") or {}).get("project_id", "")
-          packages = [
-              ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
-              for c in (data.get("client") or [])
-          ]
-          if not packages or "com.novabill.app" not in packages:
+          matched_client = None
+          for c in (data.get("client") or []):
+              pkg = ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              if pkg == "com.novabill.app":
+                  matched_client = c
+                  break
+
+          if not matched_client:
               print("::error::android/app/google-services.json does not contain a client matching applicationId 'com.novabill.app'.")
               sys.exit(1)
+
           if project_id and project_id != "nomadic-caldron-6tpdm":
               print(f"::warning::Firebase project_id in google-services.json ('{project_id}') differs from expected 'nomadic-caldron-6tpdm'.")
-          print("Firebase configuration verified for package 'com.novabill.app'.")
+
+          oauth_clients = matched_client.get("oauth_client") or []
+          android_hashes = []
+          web_client_ids = []
+          for oc in oauth_clients:
+              ctype = oc.get("client_type")
+              if ctype == 1:
+                  info = oc.get("android_info") or {}
+                  if info.get("package_name") == "com.novabill.app" and info.get("certificate_hash"):
+                      android_hashes.append(info["certificate_hash"].strip().lower().replace(":", ""))
+              elif ctype == 3 and oc.get("client_id"):
+                  web_client_ids.append(oc["client_id"].strip())
+
+          # Check non-secret Web OAuth client ID against strings.xml
+          configured_web_id = ""
+          try:
+              with open(strings_path, "r", encoding="utf-8") as sf:
+                  m = re.search(r'name="default_web_client_id"[^>]*>([^<]+)</string>', sf.read())
+                  if m:
+                      configured_web_id = m.group(1).strip()
+          except Exception:
+              pass
+
+          print(f"Firebase configuration verified for package 'com.novabill.app' (project: '{project_id}').")
+          print(f"Registered Android OAuth clients (client_type=1) with SHA-1 hash: {len(android_hashes)}")
+          if not android_hashes:
+              print("::warning::google-services.json has NO Android OAuth client (client_type=1) with certificate_hash for 'com.novabill.app'. Add the APK signing SHA-1 in Firebase Console and re-download google-services.json.")
+
+          if not web_client_ids:
+              print("::warning::google-services.json has NO Web OAuth client (client_type=3). Enable Google Sign-In in Firebase Authentication and re-download google-services.json.")
+          elif configured_web_id and configured_web_id not in web_client_ids:
+              print("::warning::default_web_client_id in strings.xml does NOT match any client_type=3 OAuth client in google-services.json.")
+          else:
+              print("Web OAuth client (client_type=3) matches strings.xml default_web_client_id.")
           PY
 
       - name: Run unit tests and assemble Debug APK
@@ -105,6 +143,70 @@ jobs:
         run: |
           ls -lh android/app/build/outputs/apk/debug/*.apk
           test -f android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Verify APK signing SHA-1 against google-services.json
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK_DIR/build-tools/35.0.0/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            APKSIGNER="$(command -v apksigner || true)"
+          fi
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner not found; skipped APK SHA-1 comparison."
+            exit 0
+          fi
+
+          CERT_INFO="$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk)"
+          CERT_INFO="$CERT_INFO" python3 - <<'PY'
+          import json, os, re
+
+          cert_info = os.environ.get("CERT_INFO", "")
+          sha1_match = re.search(r"SHA-1 digest:\s*([0-9a-fA-F]+)", cert_info)
+          sha256_match = re.search(r"SHA-256 digest:\s*([0-9a-fA-F]+)", cert_info)
+
+          def fmt(h):
+              h = h.upper()
+              return ":".join(h[i:i+2] for i in range(0, len(h), 2))
+
+          if not sha1_match:
+              print("::warning::Could not extract SHA-1 digest from app-debug.apk.")
+              raise SystemExit(0)
+
+          apk_sha1_hex = sha1_match.group(1).lower()
+          print(f"Debug APK signing SHA-1 : {fmt(apk_sha1_hex)}")
+          if sha256_match:
+              print(f"Debug APK signing SHA-256: {fmt(sha256_match.group(1))}")
+
+          try:
+              with open("android/app/google-services.json", "r", encoding="utf-8") as f:
+                  data = json.load(f)
+          except Exception:
+              print("::warning::Could not read android/app/google-services.json for SHA-1 comparison.")
+              raise SystemExit(0)
+
+          registered = []
+          for c in (data.get("client") or []):
+              pkg = ((c.get("client_info") or {}).get("android_client_info") or {}).get("package_name", "")
+              if pkg != "com.novabill.app":
+                  continue
+              for oc in (c.get("oauth_client") or []):
+                  if oc.get("client_type") == 1:
+                      info = oc.get("android_info") or {}
+                      ch = (info.get("certificate_hash") or "").strip().lower().replace(":", "")
+                      if info.get("package_name") == "com.novabill.app" and ch:
+                          registered.append(ch)
+
+          if apk_sha1_hex in registered:
+              print("OK: Debug APK signing SHA-1 matches a registered Android OAuth client in google-services.json.")
+          else:
+              print(
+                  f"::warning::MISMATCH: This CI-built Debug APK is signed with SHA-1 {fmt(apk_sha1_hex)}, "
+                  "which is NOT listed in google-services.json for 'com.novabill.app'. "
+                  "GitHub Actions generates a new debug keystore on every run unless a persistent keystore is configured. "
+                  "Register this SHA-1 in Firebase Console (Project Settings -> com.novabill.app), re-download google-services.json, "
+                  "or sign CI debug builds with a persistent keystore."
+              )
+          PY
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
