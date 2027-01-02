@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.novabill.app.auth.findActivity
 import com.novabill.app.billing.PlayBillingManager
 import com.novabill.app.ui.screens.AuthScreen
 import com.novabill.app.ui.screens.BusinessSetupScreen
@@ -124,10 +125,17 @@ private fun NovaBillApp(vm: NovaViewModel) {
     }
 
     if (state.user == null) {
+        val activity = remember(context) { context.findActivity() }
         AuthScreen(
             signingIn = state.signingIn,
             error = state.error,
-            onGoogleSignIn = { vm.signInWithGoogle() },
+            onGoogleSignIn = {
+                if (activity != null) {
+                    vm.signInWithGoogle(activity)
+                } else {
+                    vm.reportSignInError("Unable to open Google Sign-In because no active screen was found.")
+                }
+            },
         )
         return
     }

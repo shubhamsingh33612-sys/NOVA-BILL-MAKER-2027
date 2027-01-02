@@ -1,5 +1,6 @@
 package com.novabill.app.ui.viewmodel
 
+import android.app.Activity
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -85,10 +86,11 @@ class NovaViewModel(
         _state.update { it.copy(message = null, error = null) }
     }
 
-    fun signInWithGoogle() {
+    fun signInWithGoogle(activity: Activity) {
+        if (_state.value.signingIn) return
         viewModelScope.launch {
             _state.update { it.copy(signingIn = true, error = null) }
-            val result = GoogleSignInHelper.signInWithGoogle(context, auth)
+            val result = GoogleSignInHelper.signInWithGoogle(activity, auth)
             _state.update {
                 it.copy(
                     signingIn = false,
@@ -96,6 +98,10 @@ class NovaViewModel(
                 )
             }
         }
+    }
+
+    fun reportSignInError(message: String) {
+        _state.update { it.copy(signingIn = false, error = message) }
     }
 
     fun signOut() {
